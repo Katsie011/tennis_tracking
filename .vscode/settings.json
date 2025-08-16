@@ -1,0 +1,16 @@
+{
+    "files.associations": {
+        "__node_handle": "cpp",
+        "forward_list": "cpp",
+        "list": "cpp",
+        "ios": "cpp",
+        "__hash_table": "cpp",
+        "__tree": "cpp",
+        "array": "cpp",
+        "complex": "cpp",
+        "limits": "cpp",
+        "ratio": "cpp",
+        "variant": "cpp",
+        "type_traits": "cpp"
+    }
+}
