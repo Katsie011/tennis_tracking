@@ -47,7 +47,7 @@ int main()
 
         // 2. Load the trained weights
         std::cout << "Loading model weights..." << std::endl;
-        std::string weights_path = "Weights_traced_model.pt";
+        std::string weights_path = "TrackNet/Weights_traced_model.pt";
 
         // Load the state dict using the correct API for newer PyTorch versions
         torch::serialize::InputArchive archive;
