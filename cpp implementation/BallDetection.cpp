@@ -2,10 +2,14 @@
 
 // export BallDetection;
 
+#include <torch/torch.h>
+#include <opencv2/opencv.hpp>
 #include <stdio.h>
+#include <iostream>
 #include <vector>
 
-#include <opencv2/opencv.hpp>
+#include "BallTrackNet.cpp"
+
 
 /**
  * What do we use to replace:
@@ -111,10 +115,13 @@ cv::Mat BallDetector::combine_three_frames(cv::Mat frame1, cv::Mat frame2, cv::M
     {
         int num_elem = channel.elemSize() * channel.total();
         memcpy(destination_ptr, channel.data, num_elem);
-        destination_ptr += num_elem;
+
+        // not num_elem because we're increasing a float pointer and not a char pointer
+        destination_ptr += channel.total();
     }
     return channels_first_img;
 }
+
 std::vector<position> BallDetector::detectBall(cv::Mat frame)
 {
     if (this->video_height == 0)
@@ -127,12 +134,35 @@ std::vector<position> BallDetector::detectBall(cv::Mat frame)
     if (!last_frame.empty())
     {
         // We have filled all our frames and can now detect
+        cv::Mat frames = combine_three_frames(current_frame, before_last_frame, last_frame, video_width, video_height);
 
-        cv::Mat frames = combine_three_frames();
+
+
+        frames = (torch.from_numpy(frames) / 255).to(self.device)
+        # Inference (forward pass)
+        x, y = self.detector.inference(frames)
+        if x is not None:
+            # Rescale the indices to fit frame dimensions
+            x = int(x * (self.video_width / self.model_input_width))
+            y = int(y * (self.video_height / self.model_input_height))
+
+            # Check distance from previous location and remove outliers
+            if self.xy_coordinates[-1][0] is not None:
+                if np.linalg.norm(np.array([x,y]) - self.xy_coordinates[-1]) > self.threshold_dist:
+                    x, y = None, None
+        self.xy_coordinates = np.append(self.xy_coordinates, np.array([[x, y]]), axis=0)
+
+
+
+
+
+
     }
 
     // Now, shift the frames for the next iteration
     last_frame = before_last_frame;
     before_last_frame = current_frame;
     frame.copyTo(current_frame);
+
+    return this->xy_coordinates;
 }
