@@ -2,111 +2,129 @@
 #include <opencv2/opencv.hpp>
 #include <iostream>
 #include <vector>
-#include "BallTrackNet.cpp"
+#include <filesystem>
+#include "BallDetection.h"
+#include "Visualization.h"
+#include "CourtDetection.h"
 
-// Function to combine three frames into a single tensor
-torch::Tensor combine_three_frames(const cv::Mat &frame1, const cv::Mat &frame2, const cv::Mat &frame3,
-                                   int width, int height)
-{
-    // Resize frames to model input dimensions
-    cv::Mat resized1, resized2, resized3;
-    cv::resize(frame1, resized1, cv::Size(width, height));
-    cv::resize(frame2, resized2, cv::Size(width, height));
-    cv::resize(frame3, resized3, cv::Size(width, height));
-
-    // Convert to float and normalize to [0, 1]
-    cv::Mat float1, float2, float3;
-    resized1.convertTo(float1, CV_32F, 1.0 / 255.0);
-    resized2.convertTo(float2, CV_32F, 1.0 / 255.0);
-    resized3.convertTo(float3, CV_32F, 1.0 / 255.0);
-
-    // Create tensors from OpenCV matrices
-    auto tensor1 = torch::from_blob(float1.data, {height, width, 3}, torch::kFloat32);
-    auto tensor2 = torch::from_blob(float2.data, {height, width, 3}, torch::kFloat32);
-    auto tensor3 = torch::from_blob(float3.data, {height, width, 3}, torch::kFloat32);
-
-    // Concatenate along channel dimension: (H, W, 9) where 9 = 3*3 RGB channels
-    auto combined = torch::cat({tensor1, tensor2, tensor3}, 2);
-
-    // Permute to channels-first format: (9, H, W)
-    combined = combined.permute({2, 0, 1});
-
-    // Add batch dimension: (1, 9, H, W)
-    combined = combined.unsqueeze(0);
-
-    return combined;
-}
-
-int main()
+int main(int argc, char *argv[])
 {
     try
     {
-        // 1. Initialize the model
-        std::cout << "Initializing BallTrackerNet..." << std::endl;
-        BallTrackerNet model(2); // 2 output channels for binary classification
+        // 1. Parse arguments for weights and video path, with defaults
+        std::string default_weights_path = "TrackNet/Weights_traced_model.pt";
+        std::string default_video_path = "Data/alcaraz_vs_sinner.webp";
+        std::string weights_path = default_weights_path;
+        std::string video_path = default_video_path;
 
-        // 2. Load the trained weights
-        std::cout << "Loading model weights..." << std::endl;
-        std::string weights_path = "TrackNet/Weights_traced_model.pt";
-
-        // Load the state dict using the correct API for newer PyTorch versions
-        torch::serialize::InputArchive archive;
-        archive.load_from(weights_path);
-
-        // Load the model state into the model using InputArchive
-        model->load(archive);
-        model->eval();
-
-        std::cout << "Model loaded successfully!" << std::endl;
-
-        // 3. Prepare input frames (example with dummy frames)
-        // In practice, you would read these from a video file
-        int model_width = 640;
-        int model_height = 360;
-
-        // Create dummy frames for demonstration
-        // In real usage, replace these with actual video frames
-        cv::Mat frame1 = cv::Mat::zeros(model_height, model_width, CV_8UC3);
-        cv::Mat frame2 = cv::Mat::zeros(model_height, model_width, CV_8UC3);
-        cv::Mat frame3 = cv::Mat::zeros(model_height, model_width, CV_8UC3);
-
-        // Add some dummy content (e.g., a circle to simulate a ball)
-        cv::circle(frame1, cv::Point(320, 180), 30, cv::Scalar(255, 255, 255), -1);
-        cv::circle(frame2, cv::Point(325, 185), 30, cv::Scalar(255, 255, 255), -1);
-        cv::circle(frame3, cv::Point(330, 190), 30, cv::Scalar(255, 255, 255), -1);
-
-        // 4. Combine frames into input tensor
-        std::cout << "Preparing input tensor..." << std::endl;
-        auto input_tensor = combine_three_frames(frame1, frame2, frame3, model_width, model_height);
-
-        std::cout << "Input tensor shape: " << input_tensor.sizes() << std::endl;
-
-        // 5. Make prediction
-        std::cout << "Running inference..." << std::endl;
-        torch::NoGradGuard no_grad;
-
-        auto prediction = model->inference(input_tensor);
-
-        // 6. Process results
-        if (prediction.first != -1 && prediction.second != -1)
+        if (argc >= 2)
         {
-            std::cout << "Ball detected at coordinates: ("
-                      << prediction.first << ", " << prediction.second << ")" << std::endl;
-
-            // Scale coordinates back to original video dimensions if needed
-            int original_width = 1280; // Example original video width
-            int original_height = 720; // Example original video height
-
-            int scaled_x = static_cast<int>(prediction.first * (original_width / model_width));
-            int scaled_y = static_cast<int>(prediction.second * (original_height / model_height));
-
-            std::cout << "Scaled to original video coordinates: ("
-                      << scaled_x << ", " << scaled_y << ")" << std::endl;
+            weights_path = argv[1];
         }
-        else
+        if (argc >= 3)
         {
-            std::cout << "No ball detected in the frames." << std::endl;
+            video_path = argv[2];
         }
+
+        std::cout << "Using weights: " << weights_path << std::endl;
+        std::cout << "Using video: " << video_path << std::endl;
+
+        // 2. Initialize the BallDetector
+        std::cout << "Initializing BallDetector..." << std::endl;
+        BallDetector detector(weights_path, 2);
+        std::cout << "BallDetector initialized successfully!" << std::endl;
+
+        // 3. Load the video data
+        std::cout << "Loading video data..." << std::endl;
+        cv::VideoCapture cap(video_path);
+        if (!cap.isOpened())
+        {
+            std::cerr << "Error: Could not open video file " << video_path << std::endl;
+            return -1;
+        }
+
+        // Get video properties
+        int total_frames = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_COUNT));
+        std::cout << "Video has " << total_frames << " frames" << std::endl;
+
+        // Initialize court detector ONCE, outside the loop
+        CourtDetector court_detector(detector.getVideoWidth(), detector.getVideoHeight());
+
+        // 3. Process frames
+        cv::Mat frame;
+        int frame_count = 0;
+
+        Visualization viz(detector.getVideoWidth(), detector.getVideoHeight());
+
+        while (cap.read(frame))
+        {
+            frame_count++;
+            std::cout << "Processing frame " << frame_count << "/" << total_frames << std::endl;
+
+            // Debug: Check frame dimensions
+            std::cout << "Frame " << frame_count << " dimensions: " << frame.cols << "x" << frame.rows << std::endl;
+
+            // Detect court first
+            CourtDetector court_detector(detector.getVideoWidth(), detector.getVideoHeight());
+            CourtCorners court_corners = court_detector.detectCourt(frame);
+
+            // Get the court overlay frame - ADD ERROR CHECKING
+            cv::Mat court_overlay = court_detector.getProcessedFrame();
+            if (court_overlay.empty())
+            {
+                std::cout << "Court detection failed, using original frame" << std::endl;
+                court_overlay = frame.clone(); // Fallback to original frame
+            }
+
+            // Debug: Check court_overlay dimensions
+            std::cout << "Court overlay dimensions: " << court_overlay.cols << "x" << court_overlay.rows << std::endl;
+
+            // Detect ball in this frame
+            Position ball_pos = detector.detectBall(frame);
+
+            // Get the ball trail for visualization
+            std::vector<Position> ball_trail = detector.getCoordinates();
+
+            // Visualize the frame with court detection
+            viz.visualizeFrame(court_overlay, // Use court overlay instead of original frame
+                               detector.getLastFrame(),
+                               detector.getBeforeLastFrame(),
+                               ball_pos,
+                               ball_trail,
+                               frame_count);
+
+            if (ball_pos.isValid())
+            {
+                std::cout << "Ball detected at: (" << ball_pos.x << ", " << ball_pos.y << ")" << std::endl;
+
+                // Draw ball location on frame
+                cv::circle(frame, cv::Point(ball_pos.x, ball_pos.y), 20, cv::Scalar(0, 255, 0), 3);
+            }
+            else
+            {
+                std::cout << "No ball detected in frame " << frame_count << std::endl;
+            }
+
+            // Save every 10th frame for visualization
+            if (frame_count % 10 == 0)
+            {
+                std::string filename = "frame_" + std::to_string(frame_count) + ".jpg";
+                cv::imwrite(filename, frame);
+                std::cout << "Saved " << filename << std::endl;
+            }
+
+            // Process only first 100 frames for testing
+            if (frame_count >= 100)
+                break;
+        }
+
+        // 4. Get final results
+        std::vector<Position> all_positions = detector.getCoordinates();
+        std::cout << "\nDetection complete!" << std::endl;
+        std::cout << "Total positions recorded: " << all_positions.size() << std::endl;
+        std::cout << "Video dimensions: " << detector.getVideoWidth() << "x" << detector.getVideoHeight() << std::endl;
+
+        cap.release();
     }
     catch (const std::exception &e)
     {

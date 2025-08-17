@@ -23,7 +23,13 @@ set(TORCH_ROOT "${CONDA_PREFIX}/lib/python3.11/site-packages/torch")
 find_package(OpenCV REQUIRED)
 
 # Add executable
-add_executable(ball_tracking_example main.cpp)
+add_executable(ball_tracking_example 
+    main.cpp
+    BallDetection.cpp
+    BallTrackNet.cpp
+    Visualization.cpp
+    CourtDetection.cpp
+)
 
 # Include directories for PyTorch
 target_include_directories(ball_tracking_example PRIVATE 
@@ -45,4 +51,4 @@ target_link_libraries(ball_tracking_example
 )
 
 # Copy the weights file to build directory
-file(COPY ${CMAKE_SOURCE_DIR}/../Weights_traced_model.pt DESTINATION ${CMAKE_BINARY_DIR})
+file(COPY ${CMAKE_SOURCE_DIR}/../TrackNet/Weights_traced_model.pt DESTINATION ${CMAKE_BINARY_DIR})
