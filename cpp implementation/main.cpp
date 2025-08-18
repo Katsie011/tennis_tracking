@@ -7,6 +7,26 @@
 #include "Visualization.h"
 #include "CourtDetection.h"
 
+cv::Mat courtDetection(cv::Mat frame)
+{
+    CourtDetector court_detector(frame.cols, frame.rows);
+    // Detect court first
+    CourtCorners court_corners = court_detector.detectCourt(frame);
+
+    // Get the court overlay frame - ADD ERROR CHECKING
+
+    cv::Mat court_overlay = court_detector.getProcessedFrame();
+    if (court_overlay.empty())
+    {
+        std::cout << "Court detection failed, using original frame" << std::endl;
+        court_overlay = frame.clone(); // Fallback to original frame
+    }
+
+    // Debug: Check court_overlay dimensions
+    std::cout << "Court overlay dimensions: " << court_overlay.cols << "x" << court_overlay.rows << std::endl;
+    return court_overlay;
+}
+
 int main(int argc, char *argv[])
 {
     try
@@ -49,6 +69,8 @@ int main(int argc, char *argv[])
 
         // Initialize court detector ONCE, outside the loop
         CourtDetector court_detector(detector.getVideoWidth(), detector.getVideoHeight());
+        bool court_detected = false;
+        cv::Mat court_overlay;
 
         // 3. Process frames
         cv::Mat frame;
@@ -64,27 +86,21 @@ int main(int argc, char *argv[])
             // Debug: Check frame dimensions
             std::cout << "Frame " << frame_count << " dimensions: " << frame.cols << "x" << frame.rows << std::endl;
 
-            // Detect court first
-            CourtDetector court_detector(detector.getVideoWidth(), detector.getVideoHeight());
-            CourtCorners court_corners = court_detector.detectCourt(frame);
-
-            // Get the court overlay frame - ADD ERROR CHECKING
-            cv::Mat court_overlay = court_detector.getProcessedFrame();
-            if (court_overlay.empty())
+            // only run once
+            if (!court_detected)
             {
-                std::cout << "Court detection failed, using original frame" << std::endl;
-                court_overlay = frame.clone(); // Fallback to original frame
+                court_overlay = courtDetection(frame);
+                court_detected = true;
             }
-
-            // Debug: Check court_overlay dimensions
-            std::cout << "Court overlay dimensions: " << court_overlay.cols << "x" << court_overlay.rows << std::endl;
-
             // Detect ball in this frame
             Position ball_pos = detector.detectBall(frame);
 
             // Get the ball trail for visualization
             std::vector<Position> ball_trail = detector.getCoordinates();
-
+            if (court_overlay.empty())
+            {
+                throw std::runtime_error("Error: Court could not be detected in the current frame.");
+            }
             // Visualize the frame with court detection
             viz.visualizeFrame(court_overlay, // Use court overlay instead of original frame
                                detector.getLastFrame(),

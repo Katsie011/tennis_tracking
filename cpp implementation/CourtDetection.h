@@ -35,6 +35,13 @@ struct Line
         if (start.y > end.y)
             std::swap(start.y, end.y);
     }
+
+    // Calculate the length of the line
+    float length() const
+    {
+        return std::sqrt(std::pow((end.x - start.x), 2) +
+                         std::pow((end.y - start.y), 2));
+    }
 };
 
 class CourtDetector
@@ -87,6 +94,9 @@ private:
     int adaptive_threshold_block_size;
     int adaptive_threshold_c;
 
+    // line detection
+    float min_vert_angle;
+
     // Helper methods
     cv::Mat preprocessFrame(const cv::Mat &frame);
     std::vector<Line> detectLines(const cv::Mat &frame);
@@ -97,6 +107,9 @@ private:
                                  float x_min, float y_min, float x_max, float y_max);
     bool isValidIntersection(const cv::Point2f &point, float x_min, float y_min,
                              float x_max, float y_max);
+
+    static std::vector<Line> mergeColinearRails(const std::vector<Line> &in, bool horizontal, float pos_tol = 12.0f);
+    double angleDeg(const Line &a, const Line &b);
 };
 
 #endif // COURT_DETECTION_H
