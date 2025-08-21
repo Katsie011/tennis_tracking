@@ -339,54 +339,6 @@ cv::Mat CourtDetector::createCourtOverlay(const cv::Mat &frame, const CourtCorne
     return overlay;
 }
 
-CourtCorners CourtDetector::detectCourt(const cv::Mat &frame)
-{
-    // Preprocess frame
-    cv::Mat processed = preprocessFrame(frame);
-
-    // Detect lines
-    std::vector<Line> lines = detectLines(processed);
-    std::cout << "Detected " << lines.size() << " lines" << std::endl; // DEBUG
-
-    if (lines.empty())
-    {
-        std::cerr << "Warning: No lines detected" << std::endl;
-        return CourtCorners();
-    }
-
-    // Find intersections
-    std::vector<cv::Point2f> intersections = findIntersections(lines);
-    std::cout << "Found " << intersections.size() << " intersections" << std::endl; // DEBUG
-
-    if (intersections.size() < 4)
-    {
-        std::cerr << "Warning: Not enough intersections found" << std::endl;
-        return CourtCorners();
-    }
-
-    // Find court corners
-    CourtCorners corners = findCourtCorners(intersections);
-
-    // Create overlay
-    processed_frame = createCourtOverlay(frame, corners);
-
-    // Calculate transformation matrix (simplified - you can enhance this)
-    // For now, just create a basic perspective transform
-    std::vector<cv::Point2f> src_points = {
-        corners.topLeft, corners.topRight, corners.bottomLeft, corners.bottomRight};
-
-    // Define destination points (standardized court view)
-    std::vector<cv::Point2f> dst_points = {
-        cv::Point2f(0, 0),
-        cv::Point2f(640, 0),
-        cv::Point2f(0, 480),
-        cv::Point2f(640, 480)};
-
-    transformation_matrix = cv::getPerspectiveTransform(src_points, dst_points);
-
-    return corners;
-}
-
 std::vector<Line> CourtDetector::mergeColinearRails(const std::vector<Line> &in, bool horizontal, float pos_tol)
 {
     struct Rail
@@ -558,4 +510,164 @@ cv::Point2f CourtDetector::findIntersection(const Line &l1, const Line &l2,
     if (xi < x_min || xi > x_max || yi < y_min || yi > y_max)
         return {-1, -1};
     return {xi, yi};
+}
+
+CourtCorners CourtDetector ::detectCourt(const cv::Mat &frame)
+{
+    // Preprocess frame
+    cv::Mat processed = preprocessFrame(frame);
+
+    // Find contours
+    std::vector<std::vector<cv::Point>> contours;
+    findContours(processed, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+    // Sort contours in descending order of area
+    std::sort(contours.begin(), contours.end(), [](const std::vector<cv::Point>& a, const std::vector<cv::Point>& b) {
+        return cv::contourArea(a) > cv::contourArea(b);
+    });
+
+    std::cout << "[DEBUG] Number of contours found: " << contours.size() << std::endl;
+
+    // Draw contours in different colours and label them for debug
+    cv::Mat contour_img;
+    frame.copyTo(contour_img);
+    cv::RNG rng(12345); // Random number generator for colours
+    for (size_t i = 0; i < contours.size(); ++i)
+    {
+        // Generate a random colour for each contour
+        cv::Scalar color = cv::Scalar(rng.uniform(0, 256), rng.uniform(0, 256), rng.uniform(0, 256));
+        cv::drawContours(contour_img, contours, static_cast<int>(i), color, 2);
+
+        // Compute the centroid for label placement
+        cv::Moments mu = cv::moments(contours[i]);
+        int cx = 0, cy = 0;
+        if (mu.m00 != 0)
+        {
+            cx = static_cast<int>(mu.m10 / mu.m00);
+            cy = static_cast<int>(mu.m01 / mu.m00);
+        }
+        else if (!contours[i].empty())
+        {
+            cx = contours[i][0].x;
+            cy = contours[i][0].y;
+        }
+        // Draw the label
+        std::string label = "C" + std::to_string(i);
+        cv::putText(contour_img, label, cv::Point(cx, cy), cv::FONT_HERSHEY_SIMPLEX, 0.7, color, 2);
+    }
+    cv::imshow("Contours Debug", contour_img);
+    cv::waitKey(0);
+
+    double maxArea = 0;
+    std::vector<cv::Point2f> bestApprox;
+
+    int contourIdx = 0;
+    for (auto &c : contours)
+    {
+        double area = cv::contourArea(c);
+        std::cout << "[DEBUG] Contour #" << contourIdx << ": area = " << area << ", points = " << c.size() << std::endl;
+        contourIdx++;
+
+        if (area < 1000)
+        {
+            std::cout << "    [DEBUG] Skipping contour (area < 1000)" << std::endl;
+            continue; // ignore small stuff
+        }
+
+        std::vector<cv::Point2f> approx;
+        cv::approxPolyDP(c, approx, arcLength(c, true) * 0.02, true);
+
+        std::cout << "    [DEBUG] approxPolyDP points: " << approx.size();
+        if (approx.size() == 4)
+            std::cout << " (quadrilateral candidate)";
+        std::cout << std::endl;
+
+        // Keep quadrilaterals only
+        if (approx.size() == 4 && cv::isContourConvex(approx))
+        {
+            std::cout << "    [DEBUG] Quadrilateral is convex. Area: " << area << std::endl;
+            if (area > maxArea)
+            {
+                std::cout << "    [DEBUG] This is the largest quadrilateral so far (area = " << area << ")" << std::endl;
+                maxArea = area;
+                bestApprox = approx;
+            }
+        }
+        else if (approx.size() == 4)
+        {
+            std::cout << "    [DEBUG] Quadrilateral is NOT convex, skipping." << std::endl;
+        }
+    }
+
+    if (!bestApprox.empty())
+    {
+        std::cout << "[DEBUG] Best quadrilateral found with area: " << maxArea << std::endl;
+        // Draw detected quadrilateral
+        cv::polylines(frame, bestApprox, true, cv::Scalar(0, 0, 255), 3);
+
+        // Draw corner points
+        for (int i = 0; i < 4; i++)
+        {
+            cv::circle(frame, bestApprox[i], 8, cv::Scalar(0, 255, 0), cv::FILLED);
+            cv::putText(frame, std::to_string(i), bestApprox[i], cv::FONT_HERSHEY_SIMPLEX,
+                        1.0, cv::Scalar(255, 0, 0), 2);
+            std::cout << "    [DEBUG] Corner " << i << ": (" << bestApprox[i].x << ", " << bestApprox[i].y << ")" << std::endl;
+        }
+
+        std::cout << "[DEBUG] Detected court corners (in order):" << std::endl;
+        for (size_t i = 0; i < bestApprox.size(); ++i)
+        {
+            std::cout << "    Corner " << i << ": " << bestApprox[i] << std::endl;
+        }
+
+        CourtCorners corners = findCourtCorners(bestApprox);
+
+        // Create overlay
+        processed_frame = createCourtOverlay(frame, corners);
+        std::cout << "[DEBUG] Court overlay created and corners returned." << std::endl;
+        return corners;
+    }
+    else
+    {
+        std::cout << "[DEBUG] No valid court quadrilateral found!" << std::endl;
+        return CourtCorners();
+    }
+
+    // // Detect lines
+    // std::vector<Line> lines = detectLines(processed);
+    // std::cout << "Detected " << lines.size() << " lines" << std::endl; // DEBUG
+
+    // if (lines.empty())
+    // {
+    //     std::cerr << "Warning: No lines detected" << std::endl;
+    //     return CourtCorners();
+    // }
+
+    // // Find intersections
+    // std::vector<cv::Point2f> intersections = findIntersections(lines);
+    // std::cout << "Found " << intersections.size() << " intersections" << std::endl; // DEBUG
+
+    // if (intersections.size() < 4)
+    // {
+    //     std::cerr << "Warning: Not enough intersections found" << std::endl;
+    //     return CourtCorners();
+    // }
+
+    // // Find court corners
+    // CourtCorners corners = findCourtCorners(intersections);
+
+    // TODO do we apply the perspective transform here or in the main?
+
+    // // Calculate transformation matrix (simplified - you can enhance this)
+    // // For now, just create a basic perspective transform
+    // std::vector<cv::Point2f> src_points = {
+    //     corners.topLeft, corners.topRight, corners.bottomLeft, corners.bottomRight};
+
+    // // Define destination points (standardized court view)
+    // std::vector<cv::Point2f> dst_points = {
+    //     cv::Point2f(0, 0),
+    //     cv::Point2f(640, 0),
+    //     cv::Point2f(0, 480),
+    //     cv::Point2f(640, 480)};
+
+    // transformation_matrix = cv::getPerspectiveTransform(src_points, dst_points);
 }
